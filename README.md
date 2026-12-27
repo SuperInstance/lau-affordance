@@ -51,7 +51,7 @@ Or add to `Cargo.toml`:
 
 ```toml
 [dependencies]
-lau-affordance = "0.1"
+lau-affordance = "0.2"
 ```
 
 Requires **Rust 2021 edition**. Dependencies: `serde` + `serde_json`.
@@ -93,6 +93,8 @@ println!("{}", engine.growth_tracker.growth_summary());
 ### Registering Custom Actions
 
 ```rust
+use lau_affordance::*;
+
 let mut engine = AffordanceEngine::new(100.0);
 
 engine.action_registry.register(ActionDef {
@@ -112,6 +114,8 @@ assert!(!result.success); // blocked by ApprovalNeeded + CrewRequired
 ### Self-Assembling DNA Pathways
 
 ```rust
+use lau_affordance::*;
+
 let mut dna = SelfAssemblingDNA::new();
 
 // Build behavioral pathways through use
@@ -257,7 +261,7 @@ Serializable snapshot: `root` (`PathwayNode`) + `tick`.
 
 ### Evaluation Pipeline
 
-```
+```text
 ActionRequest → AffordanceEngine.evaluate()
                      ↓
          ┌──── ConservationBudget wall (budget check)
@@ -305,7 +309,7 @@ This creates an evolving behavioral profile: the agent's most-used pathways grow
 
 The engine enforces a strict conservation invariant:
 
-```
+```text
 ∀ t: used(t) ≤ budget
 ```
 
@@ -315,7 +319,7 @@ Actions that would violate this invariant are blocked by the `ConservationBudget
 
 Each action type defines a set of preconditions encoded as walls. The affordance model treats these as *environmental constraints* rather than *instructions*:
 
-```
+```text
 Action × Environment → Wall[] → {Allow | Block}
 ```
 
@@ -325,7 +329,7 @@ This is analogous to Gibson's theory of affordances in ecological psychology: th
 
 Learning follows a reinforcement model:
 
-```
+```text
 lesson_weight(l, t) = Σᵢ₌₁ⁿ 0.5   (where n = times_reinforced)
 level(agent) = 1 + ⌊xp / 100⌋
 ```
@@ -334,7 +338,7 @@ level(agent) = 1 + ⌊xp / 100⌋
 
 The DNA tree implements a use-dependent plasticity model:
 
-```
+```text
 weight(n, t+1) = min(weight(n, t) + 0.1, 1.0)    on use
 weight(n, t+1) = max(weight(n, t) - decay_rate, 0.0)  on decay
 active(n) ⟺ weight(n) > 0.1
