@@ -293,11 +293,13 @@ impl GrowthTracker {
     }
 
     pub fn prune_lessons(&mut self, threshold: u32) {
-        self.learned_lessons.retain(|l| l.times_reinforced >= threshold);
+        self.learned_lessons
+            .retain(|l| l.times_reinforced >= threshold);
     }
 
     pub fn growth_summary(&self) -> String {
-        let top: Vec<String> = self.top_lessons(5)
+        let top: Vec<String> = self
+            .top_lessons(5)
             .iter()
             .map(|l| format!("  - {} (×{})", l.description, l.times_reinforced))
             .collect();
@@ -307,7 +309,11 @@ impl GrowthTracker {
             self.level,
             self.xp,
             self.level * 100,
-            if top.is_empty() { "  (none yet)".to_string() } else { top.join("\n") }
+            if top.is_empty() {
+                "  (none yet)".to_string()
+            } else {
+                top.join("\n")
+            }
         )
     }
 }
@@ -436,7 +442,10 @@ impl AffordanceEngine {
             if def.requires_decomposition {
                 walls.push(AffordanceWall {
                     wall_type: WallType::DecompositionSuggested,
-                    message: format!("'{}' benefits from decomposition into sub-intentions", request.action),
+                    message: format!(
+                        "'{}' benefits from decomposition into sub-intentions",
+                        request.action
+                    ),
                     blocking: false,
                     suggestion: Some("Decompose into smaller, verifiable steps".into()),
                 });
@@ -475,13 +484,21 @@ impl AffordanceEngine {
         // Extract lessons from walls
         for w in &walls {
             match w.wall_type {
-                WallType::ConservationBudget => learned.push("conservation is enforced".to_string()),
+                WallType::ConservationBudget => {
+                    learned.push("conservation is enforced".to_string())
+                }
                 WallType::OverrideActive => learned.push("override was active".to_string()),
-                WallType::ApprovalNeeded => learned.push("approval is required for this action".to_string()),
+                WallType::ApprovalNeeded => {
+                    learned.push("approval is required for this action".to_string())
+                }
                 WallType::CrewRequired => learned.push("crew assignment is required".to_string()),
-                WallType::DecompositionSuggested => learned.push("decomposition improves reliability".to_string()),
+                WallType::DecompositionSuggested => {
+                    learned.push("decomposition improves reliability".to_string())
+                }
                 WallType::FieldReading => learned.push("field data may be incomplete".to_string()),
-                WallType::GrowthOpportunity => learned.push("action contributed to growth".to_string()),
+                WallType::GrowthOpportunity => {
+                    learned.push("action contributed to growth".to_string())
+                }
             }
         }
 
@@ -521,19 +538,23 @@ impl AffordanceEngine {
     pub fn suggest_pathway(&self, action: &str) -> Option<String> {
         // Find the pathway with highest weight related to this action
         let key = format!("pathway:{}", action);
-        self.pathway_weights.get(&key).map(|w| {
-            format!("pathway:{} (weight: {:.2})", action, w)
-        }).or_else(|| {
-            // Return the highest-weighted pathway overall
-            self.pathway_weights
-                .iter()
-                .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
-                .map(|(k, w)| format!("{} (weight: {:.2})", k, w))
-        })
+        self.pathway_weights
+            .get(&key)
+            .map(|w| format!("pathway:{} (weight: {:.2})", action, w))
+            .or_else(|| {
+                // Return the highest-weighted pathway overall
+                self.pathway_weights
+                    .iter()
+                    .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+                    .map(|(k, w)| format!("{} (weight: {:.2})", k, w))
+            })
     }
 
     pub fn reinforce_pathway(&mut self, pathway: &str) {
-        let entry = self.pathway_weights.entry(pathway.to_string()).or_insert(0.0);
+        let entry = self
+            .pathway_weights
+            .entry(pathway.to_string())
+            .or_insert(0.0);
         *entry = (*entry + 1.0).min(1.0);
     }
 
@@ -602,7 +623,11 @@ impl PathwayNode {
         self.children
             .iter()
             .filter(|c| c.is_active())
-            .max_by(|a, b| a.weight.partial_cmp(&b.weight).unwrap_or(std::cmp::Ordering::Equal))
+            .max_by(|a, b| {
+                a.weight
+                    .partial_cmp(&b.weight)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
     }
 }
 
@@ -703,7 +728,11 @@ impl SelfAssemblingDNA {
             indent, node.pathway, node.weight, node.times_used
         ));
         let mut children: Vec<_> = node.children.iter().collect();
-        children.sort_by(|a, b| b.weight.partial_cmp(&a.weight).unwrap_or(std::cmp::Ordering::Equal));
+        children.sort_by(|a, b| {
+            b.weight
+                .partial_cmp(&a.weight)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         for child in children {
             Self::report_node(child, depth + 1, lines);
         }
@@ -895,7 +924,10 @@ mod tests {
         let result = engine.execute(&req);
         assert!(!result.success);
         assert_eq!(result.energy_consumed, 0.0);
-        assert!(result.walls_hit.iter().any(|w| w.wall_type == WallType::ApprovalNeeded && w.blocks()));
+        assert!(result
+            .walls_hit
+            .iter()
+            .any(|w| w.wall_type == WallType::ApprovalNeeded && w.blocks()));
     }
 
     #[test]
@@ -910,7 +942,10 @@ mod tests {
         let result2 = engine.execute(&req2);
         // blocked by both budget and approval
         assert!(!result2.success);
-        assert!(result2.walls_hit.iter().any(|w| w.wall_type == WallType::ConservationBudget));
+        assert!(result2
+            .walls_hit
+            .iter()
+            .any(|w| w.wall_type == WallType::ConservationBudget));
     }
 
     #[test]
@@ -934,7 +969,10 @@ mod tests {
         let req = ActionRequest::new("hermes", "sensor_read");
         let result = engine.execute(&req);
         assert!(result.success);
-        assert!(result.walls_hit.iter().any(|w| w.wall_type == WallType::OverrideActive));
+        assert!(result
+            .walls_hit
+            .iter()
+            .any(|w| w.wall_type == WallType::OverrideActive));
         assert!(result.learned.contains(&"override was active".to_string()));
     }
 
@@ -1006,7 +1044,10 @@ mod tests {
         let req = ActionRequest::new("hermes", "field_read");
         let result = engine.execute(&req);
         assert!(result.success);
-        assert!(result.walls_hit.iter().any(|w| w.wall_type == WallType::FieldReading));
+        assert!(result
+            .walls_hit
+            .iter()
+            .any(|w| w.wall_type == WallType::FieldReading));
     }
 
     #[test]
@@ -1014,7 +1055,9 @@ mod tests {
         let engine = AffordanceEngine::new(100.0);
         let req = ActionRequest::new("hermes", "intention_submit");
         let walls = engine.evaluate(&req);
-        assert!(walls.iter().any(|w| w.wall_type == WallType::DecompositionSuggested));
+        assert!(walls
+            .iter()
+            .any(|w| w.wall_type == WallType::DecompositionSuggested));
     }
 
     #[test]
@@ -1293,7 +1336,12 @@ mod tests {
         let mut dna = SelfAssemblingDNA::new();
         dna.use_pathway(&["hardware", "motor"]);
         dna.use_pathway(&["hardware", "motor"]);
-        let hw = dna.root.children.iter().find(|c| c.pathway == "hardware").unwrap();
+        let hw = dna
+            .root
+            .children
+            .iter()
+            .find(|c| c.pathway == "hardware")
+            .unwrap();
         let motor = hw.children.iter().find(|c| c.pathway == "motor").unwrap();
         assert_eq!(motor.times_used, 2);
     }
