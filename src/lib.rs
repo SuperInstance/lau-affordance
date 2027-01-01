@@ -1,3 +1,4 @@
+#![doc = include_str!("../README.md")]
 //! # lau-affordance
 //!
 //! The environment-as-teacher layer. What conservation-law-v2 is to energy,
@@ -773,10 +774,6 @@ impl fmt::Display for EngineSummary {
 // ===========================================================================
 // TESTS
 // ===========================================================================
-
-#[cfg(doctest)]
-#[doc = include_str!("../README.md")]
-struct Readme;
 
 #[cfg(test)]
 mod tests {

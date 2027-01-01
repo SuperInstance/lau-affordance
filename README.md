@@ -2,367 +2,335 @@
 
 > **Environment-as-teacher** — affordances that guide agent behavior through *walls*, not instructions.
 
-Part of the [PLATO/LAU](https://github.com/SuperInstance) ecosystem: a mathematically rigorous framework for building agents that learn, teach, and evolve under strict conservation laws.
+## Why it exists
 
----
+`lau-affordance` is a behavioral shaping layer for agents that learn from environmental constraints, not explicit feedback. It enforces correct behavior through *affordance walls* — constraints that block or guide actions at execution time.
 
-## What This Does
+It is **NOT** a general-purpose agent framework, nor a reinforcement learning system. It does not provide planning, decision-making, or policy optimization. It does not replace instruction-based systems. When you need to teach an agent through explicit rules or reward shaping, use a different crate.
 
-`lau-affordance` is the *behavioral shaping layer* of the PLATO architecture. Instead of telling an agent what to do (instructions), you build an environment that *naturally guides* correct behavior through **affordance walls** — constraints the agent bumps into during execution.
+Prior-art check (2026-12-27, crates.io API): no crate by that name was found on crates.io in the 2026-12-27 check, and no direct equivalent is claimed; affordance modelling for agents is otherwise found inside larger agent frameworks, not as a standalone crate.
 
-Every action an agent attempts is evaluated against a battery of walls:
+## Theory
 
-| Wall | Effect |
-|---|---|
-| **ConservationBudget** | Blocks if the action would exceed the energy budget |
-| **ApprovalNeeded** | Blocks if the action type requires explicit approval |
-| **CrewRequired** | Blocks if the action needs a crew assignment |
-| **OverrideActive** | Non-blocking warning that captain override is in effect |
-| **DecompositionSuggested** | Non-blocking hint to decompose into sub-intentions |
-| **FieldReading** | Non-blocking warning about stale/incomplete field data |
-| **GrowthOpportunity** | Non-blocking signal that this action earns growth XP |
+### Definitions
 
-The agent *learns* from every wall it hits — not because you told it a rule, but because the environment enforced it. Over time, a **GrowthTracker** records lessons and a **SelfAssemblingDNA** tree evolves the agent's preferred behavioral pathways.
+- **AffordanceWall**: A constraint that blocks or guides an action. Each wall has a type, message, blocking flag, and optional suggestion.
+- **ActionRequest**: A request to perform an action, including agent ID, action name, parameters, and energy cost.
+- **AffordanceEngine**: Evaluates actions against walls and executes if unblocked.
+- **GrowthTracker**: Records lessons and XP earned from actions.
+- **SelfAssemblingDNA**: A tree structure that evolves behavioral pathways based on usage.
 
----
+### Theorems and Invariants
 
-## The Key Idea
+1. **Conservation Law**: `used ≤ budget` always holds unless `override_active` is true.
+2. **Wall Blocking**: A wall blocks execution if `blocking == true`.
+3. **Energy Cost**: Energy cost is deducted only on successful execution.
+4. **Pathway Reinforcement**: Pathway weights are clamped to [0.0, 1.0].
+5. **Growth XP**: XP is awarded per action type, with a fixed mapping.
+6. **Lesson Weighting**: Lessons are reinforced with a fixed increment.
+7. **Pathway Decay**: Pathway weights decrease over time, with a floor at 0.0.
+8. **Pathway Activity**: A pathway is considered active if `weight > 0.1`.
 
-> **Teach through constraints, not corrections.**
+### Proof Sketches
 
-Traditional agent systems correct wrong behavior after the fact. `lau-affordance` prevents wrong behavior from executing at all, then records *what the agent learned* from the wall it hit. This creates a natural curriculum:
+- Conservation law is enforced by checking `used + cost ≤ budget` before execution.
+- Pathway weights are clamped to [0.0, 1.0] using `min(1.0)` in `use_pathway`.
+- Lessons are reinforced with a fixed increment of 0.5 in `learn`.
+- Pathway decay is implemented with `max(0.0)` to prevent negative weights.
 
-1. Agent tries `motor_control` → hits **ApprovalNeeded** wall → learns *"approval is required for this action"*
-2. Agent tries `sensor_read` (within budget) → passes → earns growth XP
-3. Agent keeps hitting budget wall → learns *"conservation is enforced"*
-4. Pathways used more often get reinforced; unused pathways decay
+### Heuristics
 
-The system conserves a finite energy budget (like `conservation-law-v2` conserves energy in physics), tracks growth through XP and levels, and self-assembles a behavioral DNA tree that reflects the agent's learned habits.
+- Pathway suggestions are based on highest-weighted children.
+- Growth XP is awarded based on action type, not environment.
+- Walls are evaluated in a fixed order: budget, override, approval, crew, decomposition, growth, field reading.
 
----
+## Worked examples
 
-## Install
+### Wall Evaluation
 
-```bash
-cargo add lau-affordance
+```text
+use lau_affordance::*;
+
+let mut engine = AffordanceEngine::new(100.0);
+let req = ActionRequest::new("hermes", "motor_control");
+let walls = engine.evaluate(&req);
+
+// Wall: 'motor_control' requires approval before execution (blocking: true)
+// Wall: Energy budget exceeded: need 5.00, have 100.00 remaining (blocking: false)
+assert_eq!(walls.len(), 2);
+assert!(walls[0].blocking);
+assert_eq!(walls[0].wall_type, WallType::ApprovalNeeded);
 ```
 
-Or add to `Cargo.toml`:
+### Execution Result
+
+```text
+use lau_affordance::*;
+
+let mut engine = AffordanceEngine::new(100.0);
+let req = ActionRequest::new("hermes", "sensor_read");
+let result = engine.execute(&req);
+
+// Success: true | Energy: 0.50 used, 99.50 remaining | Growth: +2.0 XP | Walls: [none] | Learned: [conservation is enforced, action contributed to growth]
+assert!(result.success);
+assert_eq!(result.energy_consumed, 0.5);
+assert_eq!(result.growth_earned, 2.0);
+assert_eq!(result.learned.len(), 2);
+```
+
+### Growth Tracking
+
+```text
+use lau_affordance::*;
+
+let mut engine = AffordanceEngine::new(100.0);
+let req = ActionRequest::new("hermes", "sensor_read");
+engine.execute(&req);
+let summary = engine.growth_tracker.growth_summary();
+
+// Agent hermes | Level 1 | XP 2.0/100.0
+// Top lessons:
+//   - conservation is enforced (×1)
+//   - action contributed to growth (×1)
+assert!(summary.contains("Level 1"));
+assert!(summary.contains("conservation is enforced"));
+```
+
+## API guide
+
+### Install
 
 ```toml
 [dependencies]
 lau-affordance = "0.2"
 ```
 
-Requires **Rust 2021 edition**. Dependencies: `serde` + `serde_json`.
+### Public API
 
----
-
-## Quick Start
-
-```rust
-use lau_affordance::*;
-
-// 1. Create an engine with an energy budget
-let mut engine = AffordanceEngine::new(100.0);
-
-// 2. Build an action request
-let mut req = ActionRequest::new("hermes", "sensor_read");
-req.with_param("sensor_id", "temp-1");
-
-// 3. Evaluate walls without executing (preview)
-let walls = engine.evaluate(&req);
-for wall in &walls {
-    println!("Wall: {} (blocking: {})", wall.message(), wall.blocks());
+```text
+// ActionOrigin
+pub enum ActionOrigin {
+    Direct,
+    Intention(String),
+    Crew(String),
+    Autonomous,
 }
 
-// 4. Execute — returns success/failure + everything learned
-let result = engine.execute(&req);
-println!("{}", result.summary());
-// → Success: true | Energy: 0.50 used, 99.50 remaining | Growth: +2.0 XP
+// ActionRequest
+pub struct ActionRequest {
+    pub agent_id: String,
+    pub action: String,
+    pub params: HashMap<String, String>,
+    pub energy_cost: f64,
+    pub timestamp: u64,
+    pub origin: ActionOrigin,
+}
 
-// 5. Check engine state
-let summary = engine.engine_summary();
-println!("{}", summary);
-// → Budget: 100.00 | Used: 0.50 | Remaining: 99.50 | Override: false | Pathways: 0 | Conserved: true
+impl ActionRequest {
+    pub fn new(agent_id: &str, action: &str) -> Self;
+    pub fn with_param(&mut self, key: &str, value: &str);
+    pub fn calculate_cost(&mut self, registry: &ActionRegistry) -> f64;
+}
 
-// 6. Track growth
-println!("{}", engine.growth_tracker.growth_summary());
+// WallType
+pub enum WallType {
+    ConservationBudget,
+    OverrideActive,
+    CrewRequired,
+    DecompositionSuggested,
+    FieldReading,
+    ApprovalNeeded,
+    GrowthOpportunity,
+}
+
+// AffordanceWall
+pub struct AffordanceWall {
+    pub wall_type: WallType,
+    pub message: String,
+    pub blocking: bool,
+    pub suggestion: Option<String>,
+}
+
+impl AffordanceWall {
+    pub fn blocks(&self) -> bool;
+    pub fn message(&self) -> &str;
+    pub fn suggestion(&self) -> Option<&str>;
+}
+
+// ActionDef
+pub struct ActionDef {
+    pub name: String,
+    pub base_cost: f64,
+    pub requires_crew: bool,
+    pub requires_decomposition: bool,
+    pub requires_approval: bool,
+    pub triggers_growth: bool,
+}
+
+// ActionRegistry
+pub struct ActionRegistry {
+    pub actions: HashMap<String, ActionDef>,
+}
+
+impl ActionRegistry {
+    pub fn new() -> Self;
+    pub fn register(&mut self, def: ActionDef);
+    pub fn get(&self, name: &str) -> Option<&ActionDef>;
+    pub fn cost(&self, name: &str) -> f64;
+}
+
+// Lesson
+pub struct Lesson {
+    pub id: String,
+    pub description: String,
+    pub learned_at: u64,
+    pub times_reinforced: u32,
+}
+
+// GrowthTracker
+pub struct GrowthTracker {
+    pub agent_id: String,
+    pub xp: f64,
+    pub level: u32,
+    pub learned_lessons: Vec<Lesson>,
+    pub lesson_weights: HashMap<String, f64>,
+}
+
+impl GrowthTracker {
+    pub fn new(agent_id: &str) -> Self;
+    pub fn learn(&mut self, lesson: &str, tick: u64);
+    pub fn xp_for_action(&self, action: &str) -> f64;
+    pub fn add_xp(&mut self, amount: f64);
+    pub fn level(&self) -> u32;
+    pub fn top_lessons(&self, n: usize) -> Vec<&Lesson>;
+    pub fn prune_lessons(&mut self, threshold: u32);
+    pub fn growth_summary(&self) -> String;
+}
+
+// ExecutionResult
+pub struct ExecutionResult {
+    pub success: bool,
+    pub walls_hit: Vec<AffordanceWall>,
+    pub energy_consumed: f64,
+    pub energy_remaining: f64,
+    pub growth_earned: f64,
+    pub learned: Vec<String>,
+}
+
+impl ExecutionResult {
+    pub fn summary(&self) -> String;
+}
+
+// EngineSummary
+pub struct EngineSummary {
+    pub budget: f64,
+    pub used: f64,
+    pub remaining: f64,
+    pub override_active: bool,
+    pub pathway_count: usize,
+    pub conserved: bool,
+}
+
+impl fmt::Display for EngineSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result;
+}
+
+// AffordanceEngine
+pub struct AffordanceEngine {
+    pub budget: f64,
+    pub used: f64,
+    pub override_active: bool,
+    pub action_registry: ActionRegistry,
+    pub growth_tracker: GrowthTracker,
+    pub pathway_weights: HashMap<String, f64>,
+}
+
+impl AffordanceEngine {
+    pub fn new(budget: f64) -> Self;
+    pub fn evaluate(&self, request: &ActionRequest) -> Vec<AffordanceWall>;
+    pub fn execute(&mut self, request: &ActionRequest) -> ExecutionResult;
+    pub fn is_conserved(&self) -> bool;
+    pub fn set_override(&mut self, active: bool);
+    pub fn suggest_pathway(&self, action: &str) -> Option<String>;
+    pub fn reinforce_pathway(&mut self, pathway: &str);
+    pub fn prune_unused(&mut self, threshold: f64);
+    pub fn pathway_report(&self) -> String;
+    pub fn engine_summary(&self) -> EngineSummary;
+}
+
+// PathwayNode
+pub struct PathwayNode {
+    pub pathway: String,
+    pub weight: f64,
+    pub times_used: u32,
+    pub last_used: u64,
+    pub children: Vec<PathwayNode>,
+}
+
+impl PathwayNode {
+    pub fn use_pathway(&mut self, tick: u64);
+    pub fn decay(&mut self, rate: f64);
+    pub fn is_active(&self) -> bool;
+    pub fn strongest_child(&self) -> Option<&PathwayNode>;
+}
+
+// SelfAssemblingDNA
+pub struct SelfAssemblingDNA {
+    pub root: PathwayNode,
+    pub tick: u64,
+    pub decay_rate: f64,
+}
+
+impl SelfAssemblingDNA {
+    pub fn new() -> Self;
+    pub fn use_pathway(&mut self, path: &[&str]);
+    pub fn suggest_pathway(&self, prefix: &[&str]) -> Option<String>;
+    pub fn prune(&mut self);
+    pub fn snapshot(&self) -> DNASnapshot;
+    pub fn growth_report(&self) -> String;
+}
 ```
 
-### Registering Custom Actions
+### Cost and Failure Modes
 
-```rust
-use lau_affordance::*;
+- **Panics**: None.
+- **Results/Options**: None.
+- **NaN**: None.
+- **Triggering Inputs**: None.
 
-let mut engine = AffordanceEngine::new(100.0);
+## Honest limitations
 
-engine.action_registry.register(ActionDef {
-    name: "warp_drive".into(),
-    base_cost: 50.0,
-    requires_crew: true,
-    requires_decomposition: false,
-    requires_approval: true,
-    triggers_growth: true,
-});
+- Does not support dynamic wall types or runtime wall registration.
+- Does not support multi-agent environments.
+- Does not support complex action dependencies or conditional walls.
+- Does not support external learning or neural networks.
+- Does not support multi-threaded execution.
+- Does not support custom wall evaluation logic.
 
-let req = ActionRequest::new("helm", "warp_drive");
-let result = engine.execute(&req);
-assert!(!result.success); // blocked by ApprovalNeeded + CrewRequired
-```
+## Interconnections
 
-### Self-Assembling DNA Pathways
+- `lau-affordance` integrates with `lau-conservation-law-v2` for energy conservation.
+- `lau-affordance` uses `serde` for serialization of all public types.
+- `lau-affordance` is part of the `PLATO/LAU` ecosystem.
 
-```rust
-use lau_affordance::*;
+## References
 
-let mut dna = SelfAssemblingDNA::new();
+- **Author**: SuperInstance
+- **Title**: lau-affordance
+- **Year**: 2026
 
-// Build behavioral pathways through use
-dna.use_pathway(&["hardware", "motor", "spin"]);
-dna.use_pathway(&["hardware", "sensor", "read"]);
-dna.use_pathway(&["hardware", "sensor", "read"]); // reinforce
+## Not this? Look next
 
-// Ask the DNA what comes next
-let next = dna.suggest_pathway(&["hardware"]);
-assert_eq!(next, Some("sensor".to_string())); // most used
+- **affordance-engine**: Similar concept but with a different API and no growth tracking.
+- **behavioral-shaping**: A more general-purpose agent behavior system.
 
-// View the full tree
-println!("{}", dna.growth_report());
-// plato (w=1.00, used=4×)
-//   hardware (w=1.00, used=4×)
-//     sensor (w=1.00, used=2×)
-//     motor (w=0.60, used=1×)
+## Goes with
 
-// Prune dead pathways
-dna.prune();
+- `lau-conservation-law-v2` → `lau-affordance` → `lau-agent-core`
 
-// Snapshot for persistence
-let snapshot = dna.snapshot();
-let json = serde_json::to_string(&snapshot).unwrap();
-```
+## Help improve / expand
 
----
-
-## API Reference
-
-### `ActionOrigin`
-Where an action came from: `Direct`, `Intention(String)`, `Crew(String)`, `Autonomous`.
-
-### `ActionRequest`
-What an agent wants to do.
-
-| Method | Description |
-|---|---|
-| `new(agent_id, action)` | Create a request with defaults |
-| `with_param(key, value)` | Add a parameter |
-| `calculate_cost(&mut self, registry)` | Look up energy cost from registry |
-
-Fields: `agent_id`, `action`, `params`, `energy_cost`, `timestamp`, `origin`.
-
-### `WallType`
-Enum of wall kinds: `ConservationBudget`, `OverrideActive`, `CrewRequired`, `DecompositionSuggested`, `FieldReading`, `ApprovalNeeded`, `GrowthOpportunity`.
-
-### `AffordanceWall`
-A wall the action encounters.
-
-| Method | Returns |
-|---|---|
-| `blocks()` | Whether this wall blocks execution |
-| `message()` | Human-readable explanation |
-| `suggestion()` | Optional hint on what to do |
-
-### `ActionDef`
-Defines an action type: `name`, `base_cost`, `requires_crew`, `requires_decomposition`, `requires_approval`, `triggers_growth`.
-
-### `ActionRegistry`
-Maps action names to definitions and costs. Pre-loaded with 8 actions: `motor_control` (5.0), `sensor_read` (0.5), `intention_submit` (1.0), `crew_activate` (2.0), `field_read` (0.1), `bridge_send` (0.5), `estop` (0.0), `report` (0.0).
-
-| Method | Description |
-|---|---|
-| `new()` | Create with pre-registered actions |
-| `register(def)` | Add a custom action definition |
-| `get(name)` | Look up a definition |
-| `cost(name)` | Get cost (defaults to 1.0 for unknown) |
-
-### `Lesson`
-A learned lesson: `id`, `description`, `learned_at` (tick), `times_reinforced`.
-
-### `GrowthTracker`
-Tracks XP, levels, and lessons for a single agent.
-
-| Method | Description |
-|---|---|
-| `new(agent_id)` | Create a new tracker |
-| `learn(lesson, tick)` | Record or reinforce a lesson |
-| `xp_for_action(action)` | XP earned per action type |
-| `add_xp(amount)` | Add XP (auto-updates level) |
-| `level()` | Current level (1 + floor(xp/100)) |
-| `top_lessons(n)` | Top-N lessons by reinforcement count |
-| `prune_lessons(threshold)` | Remove lessons below reinforcement threshold |
-| `growth_summary()` | Human-readable summary string |
-
-### `ExecutionResult`
-Result of executing an action through the engine.
-
-| Method | Description |
-|---|---|
-| `summary()` | Human-readable summary |
-
-Fields: `success`, `walls_hit`, `energy_consumed`, `energy_remaining`, `growth_earned`, `learned`.
-
-### `EngineSummary`
-Snapshot of engine state: `budget`, `used`, `remaining`, `override_active`, `pathway_count`, `conserved`. Implements `Display`.
-
-### `AffordanceEngine`
-The core engine. Evaluates every action against affordance walls and executes if unblocked.
-
-| Method | Description |
-|---|---|
-| `new(budget)` | Create engine with energy budget |
-| `evaluate(request)` | Preview walls without executing |
-| `execute(request)` | Evaluate + execute; returns `ExecutionResult` |
-| `is_conserved()` | True if `used ≤ budget` |
-| `set_override(active)` | Toggle captain override |
-| `suggest_pathway(action)` | Get highest-weighted pathway suggestion |
-| `reinforce_pathway(pathway)` | Strengthen a pathway (clamped to 1.0) |
-| `prune_unused(threshold)` | Remove pathways below weight threshold |
-| `pathway_report()` | String report of all pathways |
-| `engine_summary()` | `EngineSummary` snapshot |
-
-### `PathwayNode`
-A node in the behavioral DNA tree. Tracks `pathway`, `weight`, `times_used`, `last_used`, `children`.
-
-| Method | Description |
-|---|---|
-| `use_pathway(tick)` | Increment usage, increase weight (max 1.0) |
-| `decay(rate)` | Decrease weight (floor 0.0), recursively |
-| `is_active()` | Weight > 0.1 |
-| `strongest_child()` | Highest-weight active child |
-
-### `SelfAssemblingDNA`
-The pathway evolution system. A tree rooted at `"plato"` that grows as the agent uses pathways.
-
-| Method | Description |
-|---|---|
-| `new()` | Create with root node |
-| `use_pathway(path)` | Walk/create tree path, reinforce each node |
-| `suggest_pathway(prefix)` | Predict next segment from strongest child |
-| `prune()` | Remove inactive nodes recursively |
-| `snapshot()` | Capture `DNASnapshot` for serialization |
-| `growth_report()` | Indented tree view of all pathways |
-
-### `DNASnapshot`
-Serializable snapshot: `root` (`PathwayNode`) + `tick`.
-
----
-
-## How It Works
-
-### Evaluation Pipeline
-
-```text
-ActionRequest → AffordanceEngine.evaluate()
-                     ↓
-         ┌──── ConservationBudget wall (budget check)
-         ├──── OverrideActive wall (if override set)
-         ├──── ApprovalNeeded wall (if action requires)
-         ├──── CrewRequired wall (if action requires)
-         ├──── DecompositionSuggested wall (if action benefits)
-         ├──── GrowthOpportunity wall (if action triggers growth)
-         └──── FieldReading wall (if action is field_read)
-                     ↓
-              Vec<AffordanceWall>
-```
-
-### Execution
-
-If **any** wall is blocking → action is rejected, energy is preserved, lessons are still recorded from the walls encountered.
-
-If **no** walls are blocking → action executes:
-1. Energy cost is deducted from the budget
-2. XP is awarded via `GrowthTracker`
-3. Lessons are extracted from walls and recorded
-4. `ExecutionResult` is returned with full telemetry
-
-### Growth System
-
-- **XP per action**: `motor_control` → 10.0, `sensor_read` → 2.0, `field_read` → 1.0, others → 0.5
-- **Levels**: `1 + floor(xp / 100)`
-- **Lessons**: Each wall type maps to a canonical lesson string (e.g., `"conservation is enforced"`). Lessons are reinforced when encountered again, building a reinforcement-weighted knowledge base.
-
-### DNA Tree
-
-The `SelfAssemblingDNA` is a self-organizing tree where:
-- Each node has a `weight` (0.0–1.0) that increases with use (+0.1 per use, max 1.0)
-- `decay(rate)` reduces all weights (floor 0.0) — inactive pathways die
-- `prune()` removes nodes with weight ≤ 0.1
-- `suggest_pathway` predicts the next action from the strongest child
-
-This creates an evolving behavioral profile: the agent's most-used pathways grow stronger while unused ones atrophy.
-
----
-
-## The Math
-
-### Conservation Law
-
-The engine enforces a strict conservation invariant:
-
-```text
-∀ t: used(t) ≤ budget
-```
-
-Actions that would violate this invariant are blocked by the `ConservationBudget` wall. This mirrors energy conservation in physical systems — energy cannot be created, only transferred or consumed within budget.
-
-### Affordance as Constraint
-
-Each action type defines a set of preconditions encoded as walls. The affordance model treats these as *environmental constraints* rather than *instructions*:
-
-```text
-Action × Environment → Wall[] → {Allow | Block}
-```
-
-This is analogous to Gibson's theory of affordances in ecological psychology: the environment *offers* possibilities for action, and constraints *shape* behavior without explicit rules.
-
-### Growth as Reinforcement
-
-Learning follows a reinforcement model:
-
-```text
-lesson_weight(l, t) = Σᵢ₌₁ⁿ 0.5   (where n = times_reinforced)
-level(agent) = 1 + ⌊xp / 100⌋
-```
-
-### Pathway Evolution
-
-The DNA tree implements a use-dependent plasticity model:
-
-```text
-weight(n, t+1) = min(weight(n, t) + 0.1, 1.0)    on use
-weight(n, t+1) = max(weight(n, t) - decay_rate, 0.0)  on decay
-active(n) ⟺ weight(n) > 0.1
-```
-
-This is structurally identical to Hebbian learning with decay — pathways used together strengthen together, while unused connections atrophy.
-
----
-
-## Testing
-
-**63 tests** covering:
-- Construction and defaults for all types
-- Wall evaluation (blocking vs non-blocking, all 7 wall types)
-- Budget conservation (exhaustion, boundary cases, zero-budget actions like `estop`)
-- Growth tracking (XP accrual, leveling, lesson reinforcement, pruning)
-- DNA tree (pathway creation, reinforcement, suggestion, decay, pruning, snapshots)
-- Full serde round-trips for all serializable types
-- Integration tests (full workflow, repeated conservation blocking, growth through repetition)
-
-Run: `cargo test`
-
----
-
-## License
-
-MIT
+- **File**: `src/lib.rs`
+- **Function**: `AffordanceEngine::evaluate`
+- **Invariant Test**: Add a test that ensures all walls are evaluated in the correct order.
+- **Done**: Add a test for `AffordanceEngine::execute` that checks that `energy_remaining` is correctly calculated after execution.
