@@ -280,7 +280,7 @@ impl GrowthTracker {
 
     pub fn add_xp(&mut self, amount: f64) {
         self.xp += amount;
-        self.level = 1 + (self.xp / 100.0).floor() as u32;
+        self.level = ((self.xp / 100.0).floor() as u32).saturating_add(1);
     }
 
     pub fn level(&self) -> u32 {
@@ -309,7 +309,7 @@ impl GrowthTracker {
             self.agent_id,
             self.level,
             self.xp,
-            self.level * 100,
+            self.level.saturating_mul(100),
             if top.is_empty() {
                 "  (none yet)".to_string()
             } else {
@@ -397,7 +397,8 @@ impl AffordanceEngine {
         let cost = self.action_registry.cost(&request.action);
 
         // Conservation budget wall
-        if self.used + cost > self.budget {
+        // Written so that NaN, or a negative cost, blocks.
+        if !(cost >= 0.0 && self.used + cost <= self.budget) {
             walls.push(AffordanceWall {
                 wall_type: WallType::ConservationBudget,
                 message: format!(
@@ -497,6 +498,7 @@ impl AffordanceEngine {
                     learned.push("decomposition improves reliability".to_string())
                 }
                 WallType::FieldReading => learned.push("field data may be incomplete".to_string()),
+                WallType::GrowthOpportunity if blocked => {}
                 WallType::GrowthOpportunity => {
                     learned.push("action contributed to growth".to_string())
                 }
@@ -511,12 +513,14 @@ impl AffordanceEngine {
             self.growth_tracker.add_xp(xp);
 
             // Record lessons
-            for lesson in &learned {
-                self.growth_tracker.learn(lesson, request.timestamp);
-            }
 
             (true, cost, xp)
         };
+
+        // A wall teaches whether or not it blocked.
+        for lesson in &learned {
+            self.growth_tracker.learn(lesson, request.timestamp);
+        }
 
         ExecutionResult {
             success,
@@ -677,7 +681,13 @@ impl SelfAssemblingDNA {
         &mut parent.children[idx]
     }
 
-    pub fn use_pathway(&mut self, path: &[&str]) {
+    /// Longest path `use_pathway` accepts, so a saved tree loads again.
+    pub const MAX_DEPTH: usize = 32;
+
+    pub fn use_pathway(&mut self, path: &[&str]) -> bool {
+        if path.len() > Self::MAX_DEPTH {
+            return false;
+        }
         self.tick += 1;
         let tick = self.tick;
         // Walk the tree, creating nodes as needed
@@ -688,6 +698,7 @@ impl SelfAssemblingDNA {
             node = Self::find_or_create_child(node, segment);
             node.use_pathway(tick);
         }
+        true
     }
 
     pub fn suggest_pathway(&self, prefix: &[&str]) -> Option<String> {

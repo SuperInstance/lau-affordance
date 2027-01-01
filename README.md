@@ -102,7 +102,7 @@ assert!(summary.contains("conservation is enforced"));
 
 ```toml
 [dependencies]
-lau-affordance = "0.1"
+lau-affordance = "0.2"
 ```
 
 ### Public API
