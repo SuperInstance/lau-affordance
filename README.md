@@ -327,7 +327,7 @@ impl SelfAssemblingDNA {
 ### Cost and Failure Modes
 
 - **Panics**: None.
-- **Results/Options**: None.
+- **Nothing returns a `Result`.** A refused action is an `ExecutionResult` with `success` false. Lookups such as `ActionRegistry::get` return an `Option`.
 - **NaN**: None.
 - **Triggering Inputs**: None.
 
