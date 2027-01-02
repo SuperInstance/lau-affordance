@@ -2,6 +2,65 @@
 
 > **Environment-as-teacher** — affordances that guide agent behavior through *walls*, not instructions.
 
+Checks each thing an agent wants to do before it happens. An action has a cost and some
+conditions. If the budget is used up or a condition isn't met, the action is refused and
+the agent is told why and what to do instead. These refusals and hints are called walls.
+
+## Quick start
+
+```toml
+[dependencies]
+lau-affordance = "0.2"
+```
+
+```rust
+use lau_affordance::{ActionDef, ActionRequest, AffordanceEngine, WallType};
+
+let mut engine = AffordanceEngine::new(10.0); // a budget of 10
+
+// Describe an action of your own: a name, a cost and its conditions.
+engine.action_registry.register(ActionDef {
+    name: "take_photo".into(),
+    base_cost: 4.0,
+    requires_crew: false,
+    requires_decomposition: false,
+    requires_approval: false,
+    triggers_growth: false,
+});
+
+let photo = ActionRequest::new("robot-1", "take_photo"); // who, what
+assert!(engine.execute(&photo).success); // 4 used
+assert!(engine.execute(&photo).success); // 8 used
+
+let third = engine.execute(&photo); // would be 12
+assert!(!third.success);
+assert_eq!(third.energy_remaining, 2.0); // nothing was taken
+assert_eq!(third.walls_hit[0].wall_type, WallType::ConservationBudget);
+println!("{}", third.walls_hit[0].message);
+println!("{}", third.walls_hit[0].suggestion().unwrap());
+```
+
+**`execute` does not perform the action.** It checks, takes the cost and answers. Do the
+real work yourself when `success` is true. `evaluate` only checks.
+
+An action with `requires_approval` or `requires_crew` is always refused: the crate has no
+way to record an approval. When you have one, register the action again with that
+condition off. `cargo run --example ask_first` does this.
+
+Eight actions are built in:
+
+| Action | Cost | |
+|---|---|---|
+| `estop`, `report` | 0 | always allowed within a valid budget |
+| `field_read` | 0.1 | warns that the data may be stale |
+| `sensor_read`, `bridge_send` | 0.5 | |
+| `intention_submit` | 1 | suggests splitting it up |
+| `crew_activate` | 2 | needs approval |
+| `motor_control` | 5 | needs approval |
+
+**An action nobody registered is allowed**, at a cost of 1. Check
+`engine.action_registry.get(name)` first if you want to refuse unknown names.
+
 ## Why it exists
 
 `lau-affordance` is a behavioral shaping layer for agents that learn from environmental constraints, not explicit feedback. It enforces correct behavior through *affordance walls* — constraints that block or guide actions at execution time.
@@ -22,7 +81,7 @@ Prior-art check (2026-12-27, crates.io API): no crate by that name was found on 
 
 ### Theorems and Invariants
 
-1. **Conservation Law**: `used ≤ budget` always holds unless `override_active` is true.
+1. **Conservation Law**: `used ≤ budget` holds for everything `execute` accepts. `override_active` adds a warning; it does not lift the limit.
 2. **Wall Blocking**: A wall blocks execution if `blocking == true`.
 3. **Energy Cost**: Energy cost is deducted only on successful execution.
 4. **Pathway Reinforcement**: Pathway weights are clamped to [0.0, 1.0].
@@ -43,67 +102,41 @@ Prior-art check (2026-12-27, crates.io API): no crate by that name was found on 
 - Pathway suggestions are based on highest-weighted children.
 - Growth XP is awarded based on action type, not environment.
 - Walls are evaluated in a fixed order: budget, override, approval, crew, decomposition, growth, field reading.
+- The growth tracker belongs to the engine, not to the agent named in the request. Use one engine per agent.
 
 ## Worked examples
 
-### Wall Evaluation
+### Wall evaluation
 
-```text
+```rust
 use lau_affordance::*;
 
-let mut engine = AffordanceEngine::new(100.0);
-let req = ActionRequest::new("hermes", "motor_control");
-let walls = engine.evaluate(&req);
+let engine = AffordanceEngine::new(100.0);
+let walls = engine.evaluate(&ActionRequest::new("hermes", "motor_control"));
 
-// Wall: 'motor_control' requires approval before execution (blocking: true)
-// Wall: Energy budget exceeded: need 5.00, have 100.00 remaining (blocking: false)
 assert_eq!(walls.len(), 2);
-assert!(walls[0].blocking);
 assert_eq!(walls[0].wall_type, WallType::ApprovalNeeded);
+assert!(walls[0].blocks());
+assert_eq!(walls[1].wall_type, WallType::GrowthOpportunity);
+assert!(!walls[1].blocks());
 ```
 
-### Execution Result
+### Execution result and growth
 
-```text
+```rust
 use lau_affordance::*;
 
 let mut engine = AffordanceEngine::new(100.0);
-let req = ActionRequest::new("hermes", "sensor_read");
-let result = engine.execute(&req);
+let result = engine.execute(&ActionRequest::new("hermes", "sensor_read"));
 
-// Success: true | Energy: 0.50 used, 99.50 remaining | Growth: +2.0 XP | Walls: [none] | Learned: [conservation is enforced, action contributed to growth]
 assert!(result.success);
 assert_eq!(result.energy_consumed, 0.5);
 assert_eq!(result.growth_earned, 2.0);
-assert_eq!(result.learned.len(), 2);
-```
-
-### Growth Tracking
-
-```text
-use lau_affordance::*;
-
-let mut engine = AffordanceEngine::new(100.0);
-let req = ActionRequest::new("hermes", "sensor_read");
-engine.execute(&req);
-let summary = engine.growth_tracker.growth_summary();
-
-// Agent hermes | Level 1 | XP 2.0/100.0
-// Top lessons:
-//   - conservation is enforced (×1)
-//   - action contributed to growth (×1)
-assert!(summary.contains("Level 1"));
-assert!(summary.contains("conservation is enforced"));
+assert_eq!(result.learned, ["action contributed to growth"]);
+assert!(engine.growth_tracker.growth_summary().contains("Level 1"));
 ```
 
 ## API guide
-
-### Install
-
-```toml
-[dependencies]
-lau-affordance = "0.2"
-```
 
 ### Public API
 
@@ -283,7 +316,7 @@ pub struct SelfAssemblingDNA {
 
 impl SelfAssemblingDNA {
     pub fn new() -> Self;
-    pub fn use_pathway(&mut self, path: &[&str]);
+    pub fn use_pathway(&mut self, path: &[&str]) -> bool;
     pub fn suggest_pathway(&self, prefix: &[&str]) -> Option<String>;
     pub fn prune(&mut self);
     pub fn snapshot(&self) -> DNASnapshot;
@@ -294,7 +327,7 @@ impl SelfAssemblingDNA {
 ### Cost and Failure Modes
 
 - **Panics**: None.
-- **Results/Options**: None.
+- **Nothing returns a `Result`.** A refused action is an `ExecutionResult` with `success` false. Lookups such as `ActionRegistry::get` return an `Option`.
 - **NaN**: None.
 - **Triggering Inputs**: None.
 
@@ -307,26 +340,18 @@ impl SelfAssemblingDNA {
 - Does not support multi-threaded execution.
 - Does not support custom wall evaluation logic.
 
-## Interconnections
-
-- `lau-affordance` integrates with `lau-conservation-law-v2` for energy conservation.
-- `lau-affordance` uses `serde` for serialization of all public types.
-- `lau-affordance` is part of the `PLATO/LAU` ecosystem.
-
 ## References
 
 - **Author**: SuperInstance
 - **Title**: lau-affordance
 - **Year**: 2026
 
-## Not this? Look next
-
-- **affordance-engine**: Similar concept but with a different API and no growth tracking.
-- **behavioral-shaping**: A more general-purpose agent behavior system.
-
 ## Goes with
 
-- `lau-conservation-law-v2` → `lau-affordance` → `lau-agent-core`
+- [lau-conservation-guard](https://github.com/SuperInstance/lau-conservation-guard) keeps budgets per room and per model, with receipts.
+- [lau-conservation-engine](https://github.com/SuperInstance/lau-conservation-engine) is a double-entry ledger for energy.
+- [lau-port](https://github.com/SuperInstance/lau-port) sends the message or command once it is allowed.
+- [lau-intention](https://github.com/SuperInstance/lau-intention) turns a goal into steps.
 
 ## Help improve / expand
 
